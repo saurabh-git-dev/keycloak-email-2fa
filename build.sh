@@ -53,16 +53,28 @@ rm -rf "$ROOT/build"
 mkdir -p "$SRC"
 git -C upstream archive --format=tar HEAD | tar -x -C "$SRC"
 
+# build/src lies inside this repository, and `git apply` run from a subdirectory of a repo
+# silently skips every path outside that subdirectory. Make the copy its own throwaway repo
+# so patch paths resolve against it, and commit the pristine tree to detect no-op patches.
+git -C "$SRC" init -q
+git -C "$SRC" -c core.autocrlf=false add -A
+git -C "$SRC" -c user.name=build -c user.email=build@localhost commit -q -m upstream
+
 # 3. Apply our patches in order.
 shopt -s nullglob
 patches=("$ROOT"/patches/*.patch)
 for p in "${patches[@]}"; do
     log "Applying $(basename "$p")"
-    (cd "$SRC" && git apply --whitespace=nowarn "$p") || {
+    git -C "$SRC" apply --whitespace=nowarn "$p" || {
         echo "Patch $(basename "$p") does not apply to $(git -C upstream describe --tags --always)." >&2
         echo "Rebase the patches after moving the upstream submodule (see README)." >&2
         exit 1
     }
+    if git -C "$SRC" diff --quiet; then
+        echo "Patch $(basename "$p") changed nothing." >&2
+        exit 1
+    fi
+    git -C "$SRC" -c user.name=build -c user.email=build@localhost commit -q -am "$(basename "$p")"
 done
 
 # 4. Build.
@@ -77,8 +89,8 @@ else
     log "Building in $MAVEN_IMAGE against Keycloak $KEYCLOAK_VERSION"
     HOST_SRC="$SRC"
     # Git Bash on Windows: give docker a Windows path and stop MSYS rewriting /src.
-    if pwd -W >/dev/null 2>&1; then HOST_SRC="$(cd "$SRC" && pwd -W)"; export MSYS_NO_PATHCONV=1; fi
-    docker run --rm \
+    if pwd -W >/dev/null 2>&1; then HOST_SRC="$(cd "$SRC" && pwd -W)"; fi
+    MSYS_NO_PATHCONV=1 docker run --rm \
         -v "$HOST_SRC:/src" \
         -v keycloak-email-2fa-m2:/root/.m2 \
         -w /src \
