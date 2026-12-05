@@ -42,28 +42,45 @@ SRC="$ROOT/build/src"
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 
 # 1. Upstream source at the pinned commit.
-if [ ! -f upstream/pom.xml ]; then
+# upstream.ref pins the commit ("<sha> <tag>"). It must match the upstream submodule; it exists
+# so a checkout without nested submodules (e.g. Dokploy) can still build the same source.
+UPSTREAM_REPO="https://github.com/mesutpiskin/keycloak-2fa-email-authenticator"
+read -r PIN_SHA PIN_TAG < "$ROOT/upstream.ref"
+[ -n "$PIN_SHA" ] || { echo "upstream.ref is empty" >&2; exit 1; }
+
+if [ ! -f upstream/pom.xml ] && git rev-parse --git-dir >/dev/null 2>&1; then
     log "Fetching upstream submodule"
-    git submodule update --init upstream
+    git submodule update --init upstream || true
 fi
-# Inside a Docker build the submodule arrives as plain files, without git metadata.
 if git -C upstream rev-parse --verify -q HEAD >/dev/null 2>&1; then
-    UPSTREAM_GIT=true
+    UPSTREAM_MODE=git        # submodule checkout
+    head_sha="$(git -C upstream rev-parse HEAD)"
+    if [ "$head_sha" != "$PIN_SHA" ]; then
+        echo "upstream/ is at $head_sha but upstream.ref pins $PIN_SHA." >&2
+        echo "After moving the submodule, update upstream.ref (see README)." >&2
+        exit 1
+    fi
     UPSTREAM_DESC="$(git -C upstream describe --tags --always)"
+elif [ -f upstream/pom.xml ]; then
+    UPSTREAM_MODE=copy       # submodule files without git metadata (Docker build context)
+    UPSTREAM_DESC="$PIN_TAG (upstream/ copy)"
 else
-    UPSTREAM_GIT=false
-    UPSTREAM_DESC="upstream/ (no git metadata)"
+    UPSTREAM_MODE=download   # submodule not checked out at all
+    UPSTREAM_DESC="$PIN_TAG ($PIN_SHA, downloaded)"
 fi
 log "Upstream: $UPSTREAM_DESC"
 
 # 2. Fresh copy of the pinned upstream tree (the submodule itself stays untouched).
 rm -rf "$ROOT/build"
 mkdir -p "$SRC"
-if $UPSTREAM_GIT; then
-    git -C upstream archive --format=tar HEAD | tar -x -C "$SRC"
-else
-    tar -C upstream --exclude=./.git -cf - . | tar -x -C "$SRC"
-fi
+case "$UPSTREAM_MODE" in
+    git) git -C upstream archive --format=tar HEAD | tar -x -C "$SRC" ;;
+    copy) tar -C upstream --exclude=./.git -cf - . | tar -x -C "$SRC" ;;
+    download)
+        curl -fsSL "$UPSTREAM_REPO/archive/$PIN_SHA.tar.gz" | tar -xz -C "$SRC" --strip-components=1
+        [ -f "$SRC/pom.xml" ] || { echo "Download of upstream $PIN_SHA failed" >&2; exit 1; }
+        ;;
+esac
 
 # build/src lies inside this repository, and `git apply` run from a subdirectory of a repo
 # silently skips every path outside that subdirectory. Make the copy its own throwaway repo
