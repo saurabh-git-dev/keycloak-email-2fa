@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+#
+# Builds the Social Rivals email OTP provider for Keycloak:
+# upstream keycloak-2fa-email-authenticator (git submodule, pinned to a tag)
+# + our patches in patches/, compiled against the Keycloak version we run.
+#
+# Usage:
+#   ./build.sh [--out DIR] [--test] [--docker]
+#
+#   --out DIR   also copy the jar into DIR (e.g. ../../providers)
+#   --test      run upstream's unit tests (skipped by default)
+#   --docker    build in a Maven container even if mvn is installed locally
+#
+# Environment:
+#   KEYCLOAK_VERSION   Keycloak version to compile against (default below)
+#
+# Output: dist/keycloak-email-2fa.jar
+#
+set -euo pipefail
+
+KEYCLOAK_VERSION="${KEYCLOAK_VERSION:-26.8.2}"
+MAVEN_IMAGE="${MAVEN_IMAGE:-maven:3.9-eclipse-temurin-21}"
+JAR_NAME="keycloak-email-2fa.jar"
+
+OUT_DIR=""
+RUN_TESTS=false
+FORCE_DOCKER=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --out) OUT_DIR="$2"; shift 2 ;;
+        --test) RUN_TESTS=true; shift ;;
+        --docker) FORCE_DOCKER=true; shift ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+SRC="$ROOT/build/src"
+
+log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+
+# 1. Upstream source at the pinned commit.
+if [ ! -f upstream/pom.xml ]; then
+    log "Fetching upstream submodule"
+    git submodule update --init upstream
+fi
+log "Upstream: $(git -C upstream describe --tags --always)"
+
+# 2. Fresh copy of the pinned upstream tree (the submodule itself stays untouched).
+rm -rf "$ROOT/build"
+mkdir -p "$SRC"
+git -C upstream archive --format=tar HEAD | tar -x -C "$SRC"
+
+# 3. Apply our patches in order.
+shopt -s nullglob
+patches=("$ROOT"/patches/*.patch)
+for p in "${patches[@]}"; do
+    log "Applying $(basename "$p")"
+    (cd "$SRC" && git apply --whitespace=nowarn "$p") || {
+        echo "Patch $(basename "$p") does not apply to $(git -C upstream describe --tags --always)." >&2
+        echo "Rebase the patches after moving the upstream submodule (see README)." >&2
+        exit 1
+    }
+done
+
+# 4. Build.
+MVN_ARGS=(-B -ntp clean package "-Dkeycloak.version=$KEYCLOAK_VERSION")
+$RUN_TESTS || MVN_ARGS+=(-DskipTests)
+
+if ! $FORCE_DOCKER && command -v mvn >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
+    log "Building with local Maven against Keycloak $KEYCLOAK_VERSION"
+    (cd "$SRC" && mvn "${MVN_ARGS[@]}")
+else
+    command -v docker >/dev/null 2>&1 || { echo "Need either mvn + java, or docker." >&2; exit 1; }
+    log "Building in $MAVEN_IMAGE against Keycloak $KEYCLOAK_VERSION"
+    HOST_SRC="$SRC"
+    # Git Bash on Windows: give docker a Windows path and stop MSYS rewriting /src.
+    if pwd -W >/dev/null 2>&1; then HOST_SRC="$(cd "$SRC" && pwd -W)"; export MSYS_NO_PATHCONV=1; fi
+    docker run --rm \
+        -v "$HOST_SRC:/src" \
+        -v keycloak-email-2fa-m2:/root/.m2 \
+        -w /src \
+        "$MAVEN_IMAGE" mvn "${MVN_ARGS[@]}"
+fi
+
+# 5. Collect the jar.
+built=""
+for j in "$SRC"/target/keycloak-2fa-email-authenticator-*.jar; do
+    case "$j" in *-sources.jar|*-javadoc.jar) continue ;; esac
+    built="$j"
+done
+[ -n "$built" ] || { echo "Build produced no jar in $SRC/target" >&2; exit 1; }
+
+mkdir -p "$ROOT/dist"
+cp "$built" "$ROOT/dist/$JAR_NAME"
+log "Built dist/$JAR_NAME"
+
+if [ -n "$OUT_DIR" ]; then
+    mkdir -p "$OUT_DIR"
+    cp "$built" "$OUT_DIR/$JAR_NAME"
+    log "Copied to $OUT_DIR/$JAR_NAME"
+fi

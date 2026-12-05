@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saurabh 🚀 <68720731+saurabh-git-dev@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:57:32 +0530
+Subject: [PATCH 3/4] Show the real lockout message on the code field
+
+---
+ .../auth/email/AbstractEmailAuthenticatorForm.java  | 12 ++++++++++--
+ .../auth/email/EmailAuthenticatorFormTest.java      | 13 +++++--------
+ 2 files changed, 15 insertions(+), 10 deletions(-)
+
+diff --git a/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java b/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java
+index 19cca31..9dc4a85 100644
+--- a/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java
++++ b/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java
+@@ -388,8 +388,16 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+         }
+     }
+ 
+-    protected String disabledByBruteForceError() {
+-        return Messages.INVALID_ACCESS_CODE;
++    /**
++     * A locked-out user reaches this form only after passing the password step, so the
++     * lockout is shown as such (Keycloak's default "account temporarily/permanently
++     * disabled" message from {@code disabledByBruteForceError(String)}) instead of
++     * "invalid access code", which made a correct code look wrong. Keycloak attaches the
++     * message to the "username" field by default; this form has only the code field.
++     */
++    @Override
++    protected String disabledByBruteForceFieldError() {
++        return EmailConstants.CODE;
+     }
+ 
+     private void resetEmailCode(AuthenticationFlowContext context) {
+diff --git a/src/test/java/com/mesutpiskin/keycloak/auth/email/EmailAuthenticatorFormTest.java b/src/test/java/com/mesutpiskin/keycloak/auth/email/EmailAuthenticatorFormTest.java
+index 2d168f1..722f66a 100644
+--- a/src/test/java/com/mesutpiskin/keycloak/auth/email/EmailAuthenticatorFormTest.java
++++ b/src/test/java/com/mesutpiskin/keycloak/auth/email/EmailAuthenticatorFormTest.java
+@@ -196,8 +196,8 @@ class EmailAuthenticatorFormTest {
+      */
+     static class TestableEmailAuthenticatorForm extends EmailAuthenticatorForm {
+         // Expose protected method for testing
+-        public String testDisabledByBruteForceError() {
+-            return disabledByBruteForceError();
++        public String testDisabledByBruteForceFieldError() {
++            return disabledByBruteForceFieldError();
+         }
+     }
+ 
+@@ -465,14 +465,11 @@ class EmailAuthenticatorFormTest {
+     }
+ 
+     @Test
+-    @DisplayName("Should return correct brute force error message")
+-    void testDisabledByBruteForceError() {
++    @DisplayName("Should attach the brute force lockout message to the code field")
++    void testDisabledByBruteForceFieldError() {
+         TestableEmailAuthenticatorForm testable = new TestableEmailAuthenticatorForm();
+ 
+-        String errorMessage = testable.testDisabledByBruteForceError();
+-
+-        assertNotNull(errorMessage, "Error message should not be null");
+-        assertFalse(errorMessage.isEmpty(), "Error message should not be empty");
++        assertEquals(EmailConstants.CODE, testable.testDisabledByBruteForceFieldError());
+     }
+ 
+     @Test

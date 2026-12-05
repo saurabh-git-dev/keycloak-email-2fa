@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Saurabh 🚀 <68720731+saurabh-git-dev@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:58:27 +0530
+Subject: [PATCH 4/4] Show an error when the code email could not be sent
+
+---
+ .../email/AbstractEmailAuthenticatorForm.java | 22 ++++++++++++++-----
+ 1 file changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java b/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java
+index 9dc4a85..1f0358a 100644
+--- a/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java
++++ b/src/main/java/com/mesutpiskin/keycloak/auth/email/AbstractEmailAuthenticatorForm.java
+@@ -93,7 +93,12 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+      */
+     @Override
+     protected Response challenge(AuthenticationFlowContext context, String error, String field) {
+-        generateAndSendEmailCode(context);
++        if (!generateAndSendEmailCode(context)) {
++            // Nothing was delivered: say so instead of showing a form for a code that never
++            // arrives. The page can be reloaded or Resend clicked to try again.
++            error = Messages.EMAIL_SENT_ERROR;
++            field = EmailConstants.CODE;
++        }
+         LoginFormsProvider form = prepareForm(context, null);
+         applyFormMessage(form, error, field);
+         return form.createForm("email-code-form.ftl");
+@@ -116,13 +121,13 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+      *
+      * @param context the authentication flow context
+      */
+-    private void generateAndSendEmailCode(AuthenticationFlowContext context) {
++    private boolean generateAndSendEmailCode(AuthenticationFlowContext context) {
+         AuthenticatorConfigModel config = context.getAuthenticatorConfig();
+         AuthenticationSessionModel session = context.getAuthenticationSession();
+ 
+         if (session.getAuthNote(EmailConstants.CODE) != null) {
+             // skip sending email code
+-            return;
++            return true;
+         }
+ 
+         Map<String, String> configValues = config != null && config.getConfig() != null
+@@ -138,14 +143,16 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+         if (Boolean.parseBoolean(configValues.get(EmailConstants.SIMULATION_MODE))) {
+             logger.infof("***** SIMULATION MODE ***** Email code send to %s for user %s is: %s",
+                     context.getUser().getEmail(), context.getUser().getUsername(), code);
+-        } else {
+-            sendEmailWithCode(context, code, ttl);
++        } else if (!sendEmailWithCode(context, code, ttl)) {
++            // Keep no code in the session: the next render tries to send again.
++            return false;
+         }
+ 
+         session.setAuthNote(EmailConstants.CODE, OtpHashUtils.hash(code));
+         long now = System.currentTimeMillis();
+         session.setAuthNote(EmailConstants.CODE_TTL, Long.toString(now + (ttl * 1000L)));
+         session.setAuthNote(EmailConstants.CODE_RESEND_AVAILABLE_AFTER, Long.toString(now + (resendCooldown * 1000L)));
++        return true;
+     }
+ 
+     /**
+@@ -472,7 +479,7 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+         return email != null && !email.isBlank();
+     }
+ 
+-    private void sendEmailWithCode(AuthenticationFlowContext context, String code, int ttl) {
++    private boolean sendEmailWithCode(AuthenticationFlowContext context, String code, int ttl) {
+         KeycloakSession session = context.getSession();
+         RealmModel realm = context.getRealm();
+         UserModel user = context.getUser();
+@@ -525,6 +532,7 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+             emailSender.sendEmail(message);
+             logger.infof("Email sent successfully via %s to %s",
+                     emailSender.getProviderName(), user.getEmail());
++            return true;
+ 
+         } catch (EmailException e) {
+             // Fallback to Keycloak SMTP if enabled
+@@ -540,6 +548,7 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+                             session, realm, user);
+                     fallbackSender.sendEmail(message);
+                     logger.infof("Email sent successfully via fallback Keycloak SMTP to %s", user.getEmail());
++                    return true;
+                 } catch (EmailException fallbackEx) {
+                     logger.errorf(fallbackEx, "Fallback email provider also failed. realm=%s user=%s",
+                             realm.getId(), user.getUsername());
+@@ -548,6 +557,7 @@ public abstract class AbstractEmailAuthenticatorForm extends AbstractUsernameFor
+                 logger.errorf(e, "Failed to send access code email. realm=%s user=%s",
+                         realm.getId(), user.getUsername());
+             }
++            return false;
+         }
+     }
+ }
