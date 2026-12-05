@@ -69,8 +69,13 @@ fi
 # silently skips every path outside that subdirectory. Make the copy its own throwaway repo
 # so patch paths resolve against it, and commit the pristine tree to detect no-op patches.
 git -C "$SRC" init -q
-git -C "$SRC" -c core.autocrlf=false add -A
+git -C "$SRC" config core.autocrlf false
+# A plain copy of a Windows checkout has CRLF line endings, but the patches use LF.
+# Normalise text files to LF on the way in, then rewrite the tree from the index.
+git -C "$SRC" -c core.autocrlf=input add -A
 git -C "$SRC" -c user.name=build -c user.email=build@localhost commit -q -m upstream
+git -C "$SRC" rm -r -q --cached .
+git -C "$SRC" reset -q --hard
 
 # 3. Apply our patches in order.
 shopt -s nullglob
