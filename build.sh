@@ -46,12 +46,24 @@ if [ ! -f upstream/pom.xml ]; then
     log "Fetching upstream submodule"
     git submodule update --init upstream
 fi
-log "Upstream: $(git -C upstream describe --tags --always)"
+# Inside a Docker build the submodule arrives as plain files, without git metadata.
+if git -C upstream rev-parse --verify -q HEAD >/dev/null 2>&1; then
+    UPSTREAM_GIT=true
+    UPSTREAM_DESC="$(git -C upstream describe --tags --always)"
+else
+    UPSTREAM_GIT=false
+    UPSTREAM_DESC="upstream/ (no git metadata)"
+fi
+log "Upstream: $UPSTREAM_DESC"
 
 # 2. Fresh copy of the pinned upstream tree (the submodule itself stays untouched).
 rm -rf "$ROOT/build"
 mkdir -p "$SRC"
-git -C upstream archive --format=tar HEAD | tar -x -C "$SRC"
+if $UPSTREAM_GIT; then
+    git -C upstream archive --format=tar HEAD | tar -x -C "$SRC"
+else
+    tar -C upstream --exclude=./.git -cf - . | tar -x -C "$SRC"
+fi
 
 # build/src lies inside this repository, and `git apply` run from a subdirectory of a repo
 # silently skips every path outside that subdirectory. Make the copy its own throwaway repo
@@ -66,7 +78,7 @@ patches=("$ROOT"/patches/*.patch)
 for p in "${patches[@]}"; do
     log "Applying $(basename "$p")"
     git -C "$SRC" apply --whitespace=nowarn "$p" || {
-        echo "Patch $(basename "$p") does not apply to $(git -C upstream describe --tags --always)." >&2
+        echo "Patch $(basename "$p") does not apply to $UPSTREAM_DESC." >&2
         echo "Rebase the patches after moving the upstream submodule (see README)." >&2
         exit 1
     }
